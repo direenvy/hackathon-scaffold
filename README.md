@@ -25,6 +25,8 @@ to move.
 First run creates the venv and installs dependencies; after that it just starts.
 Open **http://localhost:8000**.
 
+Teammates on macOS or Linux use `./run.sh` and `./run.sh --test` instead.
+
 Tests:
 
 ```powershell
