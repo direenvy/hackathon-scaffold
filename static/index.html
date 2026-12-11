@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triage pilot</title>
+<style>
+  :root {
+    --bg: #fbfaf8;
+    --panel: #ffffff;
+    --ink: #1d1c1a;
+    --muted: #6b6762;
+    --line: #e3dfd9;
+    --accent: #b4531f;
+    --urgent: #a8321f;
+    --routine: #2f6b4f;
+    --info: #8a6a1f;
+    --scope: #5a5650;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    padding: 20px 28px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+  }
+  h1 { font-size: 19px; margin: 0; letter-spacing: -0.01em; }
+  .mode {
+    font-size: 12px; padding: 2px 8px; border-radius: 10px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .mode.stub { background: #fff4e0; border-color: #e8c98a; color: #7a5410; }
+  .counts { margin-left: auto; font-size: 13px; color: var(--muted); }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 0; min-height: calc(100vh - 62px); }
+  .left { border-right: 1px solid var(--line); padding: 20px; }
+  .right { padding: 20px 28px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  textarea {
+    width: 100%; min-height: 130px; padding: 10px; font: inherit;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+    resize: vertical;
+  }
+  button {
+    font: inherit; padding: 8px 14px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+  }
+  button.ghost { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .card.sel { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(180,83,31,0.1); }
+  .queue .card { cursor: pointer; }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .tag {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+    padding: 2px 7px; border-radius: 4px; background: #f0ece6; color: var(--scope);
+  }
+  .tag.URGENT { background: #fae3df; color: var(--urgent); }
+  .tag.ROUTINE { background: #e2efe8; color: var(--routine); }
+  .tag.NEEDS_INFO { background: #f7efd8; color: var(--info); }
+  .body { margin: 8px 0; white-space: pre-wrap; }
+  .draft {
+    white-space: pre-wrap; background: #faf7f3; border-left: 3px solid var(--accent);
+    padding: 10px 12px; border-radius: 0 6px 6px 0; margin: 10px 0;
+  }
+  .draft[contenteditable="true"]:focus { outline: 2px solid var(--accent); }
+  .events { font-size: 12px; color: var(--muted); margin-top: 14px; }
+  .events div { padding: 3px 0; border-top: 1px dashed var(--line); }
+  .empty { color: var(--muted); font-style: italic; }
+  code { font-family: "SF Mono", Consolas, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Triage pilot</h1>
+  <span class="mode" id="mode">checking…</span>
+  <span class="counts" id="counts"></span>
+</header>
+
+<main>
+  <section class="left">
+    <label for="body">Inbound item</label>
+    <textarea id="body" placeholder="Paste an email, a form submission, a complaint…"></textarea>
+    <div class="row">
+      <button id="submit">Receive</button>
+      <button class="ghost" id="sample">Sample</button>
+    </div>
+    <h2 style="font-size:13px;color:var(--muted);margin:22px 0 10px;font-weight:600;">QUEUE</h2>
+    <div class="queue" id="queue"></div>
+  </section>
+
+  <section class="right" id="detail">
+    <p class="empty">Receive an item, or pick one from the queue.</p>
+  </section>
+</main>
+
+<script>
+const SAMPLES = [
+  "Hi, I reported water damage to my kitchen three weeks ago and I still haven't heard anything. This is urgent - the floor is buckling and I need to know whether to arrange repairs myself. Reference was something like 8841.",
+  "Good morning, could you confirm whether my cover includes travel outside the country? Not urgent, just planning ahead for March.",
+  "Please find attached.",
+];
+
+let selected = null;
+
+async function api(path, opts) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail?.message || data.detail || res.statusText);
+  return data;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+async function refresh() {
+  const data = await api("/api/items");
+  document.getElementById("counts").textContent =
+    Object.entries(data.counts).map(([k, v]) => `${k} ${v}`).join("  ·  ")
+    || "nothing yet";
+
+  const q = document.getElementById("queue");
+  if (!data.items.length) {
+    q.innerHTML = '<p class="empty">Empty.</p>';
+    return;
+  }
+  q.innerHTML = data.items.map(it => `
+    <div class="card ${it.id === selected ? "sel" : ""}" data-id="${it.id}">
+      <div class="meta">
+        <span class="tag ${esc(it.category || "")}">${esc(it.category || it.status)}</span>
+        <span>#${it.id}</span>
+        ${it.confidence != null ? `<span>${(it.confidence * 100).toFixed(0)}%</span>` : ""}
+      </div>
+      <div class="body">${esc((it.body || "").slice(0, 90))}${it.body.length > 90 ? "…" : ""}</div>
+    </div>`).join("");
+
+  q.querySelectorAll(".card").forEach(c =>
+    c.onclick = () => show(Number(c.dataset.id)));
+}
+
+async function show(id) {
+  selected = id;
+  const it = await api(`/api/items/${id}`);
+  const can = it.allowedActions;
+
+  document.getElementById("detail").innerHTML = `
+    <div class="card">
+      <div class="meta">
+        <span class="tag ${esc(it.category || "")}">${esc(it.category || it.status)}</span>
+        <span>#${it.id}</span>
+        <span>${esc(it.status)}</span>
+        <span>received ${esc(it.received_at)}</span>
+        ${it.model ? `<span>model <code>${esc(it.model)}</code></span>` : ""}
+      </div>
+      <div class="body">${esc(it.body)}</div>
+
+      ${it.reasoning ? `<p class="meta"><em>${esc(it.reasoning)}</em></p>` : ""}
+
+      ${it.draft ? `
+        <label>Draft reply ${it.status === "DRAFTED" ? "— edit it before approving" : ""}</label>
+        <div class="draft" id="draft"
+             ${it.status === "DRAFTED" ? 'contenteditable="true"' : ""}>${esc(it.final_text || it.draft)}</div>
+      ` : ""}
+
+      <div class="row">
+        ${can.includes("triage") ? `<button id="btnTriage">${it.draft ? "Re-run" : "Classify and draft"}</button>` : ""}
+        ${can.includes("decide") ? `
+          <button id="btnApprove">Approve and log</button>
+          <button class="ghost" id="btnReject">Reject</button>` : ""}
+        ${!can.length ? `<span class="meta">Closed ${esc(it.status)} by ${esc(it.decided_by)} at ${esc(it.decided_at)}</span>` : ""}
+      </div>
+
+      <div class="events">
+        ${it.events.map(e => `<div>${esc(e.at)} — <strong>${esc(e.kind)}</strong> — ${esc(e.actor)}${e.detail ? " — " + esc(e.detail) : ""}</div>`).join("")}
+      </div>
+    </div>`;
+
+  const bind = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
+
+  bind("btnTriage", async (e) => {
+    e.target.disabled = true; e.target.textContent = "Thinking…";
+    try { await api(`/api/items/${id}/triage`, { method: "POST" }); }
+    catch (err) { alert(err.message); }
+    await show(id); await refresh();
+  });
+
+  bind("btnApprove", async () => {
+    const edited = document.getElementById("draft")?.innerText.trim();
+    await api(`/api/items/${id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ approve: true, final_text: edited || null }),
+    });
+    await show(id); await refresh();
+  });
+
+  bind("btnReject", async () => {
+    await api(`/api/items/${id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ approve: false }),
+    });
+    await show(id); await refresh();
+  });
+}
+
+document.getElementById("submit").onclick = async () => {
+  const el = document.getElementById("body");
+  const body = el.value.trim();
+  if (!body) return;
+  const it = await api("/api/items", {
+    method: "POST",
+    body: JSON.stringify({ body }),
+  });
+  el.value = "";
+  await refresh();
+  await show(it.id);
+};
+
+document.getElementById("sample").onclick = () => {
+  document.getElementById("body").value =
+    SAMPLES[Math.floor(Math.random() * SAMPLES.length)];
+};
+
+(async () => {
+  const h = await api("/api/health");
+  const m = document.getElementById("mode");
+  m.textContent = h.llm === "live" ? `live · ${h.model}` : "stub · no API key";
+  m.className = "mode " + h.llm;
+  await refresh();
+})();
+</script>
+</body>
+</html>
