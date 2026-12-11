@@ -33,7 +33,7 @@ Tests:
 .\run.ps1 -Test
 ```
 
-Expect `36 passed`. **The tests need no API key and no network.**
+Expect `44 passed`. **The tests need no API key and no network.**
 
 ---
 
@@ -53,6 +53,23 @@ code changes:
 stub. Set `LLM_PROVIDER` explicitly to force one, and `LLM_MODEL` to override
 the model. A typo in `LLM_PROVIDER` raises rather than silently falling back —
 demoing the stub while believing you are live is the failure worth preventing.
+
+### Model fallback
+
+The newest model is the one under load. The very first live call against
+`gemini-4-hydrogen` came back `503 — currently experiencing high demand`, and
+worked on a retry. So the Gemini path tries, in order:
+
+    gemini-4-hydrogen → gemini-3.8-flash → gemini-3.5-flash-lite
+
+all three verified against a real key, all three returning the same JSON
+shape. Override the list with `LLM_FALLBACK_MODELS` (comma-separated).
+
+It falls back **only** on transient failures — 503, 429, timeouts. A bad model
+name or a bad key raises immediately, because falling back there would hide a
+typo and run on a model you did not choose. And if every model is overloaded
+it raises rather than returning a stub: mid-demo, fake output presented as real
+is worse than a visible error.
 
 ### It works with no key at all
 

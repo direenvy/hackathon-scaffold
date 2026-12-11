@@ -175,3 +175,129 @@ def test_gemini_receives_the_api_key(monkeypatch):
     llm.classify_and_draft("x")
 
     assert captured["api_key"] == "key-from-the-environment"
+
+
+# --- the fallback chain ---------------------------------------------------
+
+def test_chain_is_primary_then_fallbacks(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
+    chain = llm.model_chain()
+    assert chain[0] == llm.DEFAULT_GEMINI_MODEL
+    assert chain[1:] == llm.DEFAULT_GEMINI_FALLBACKS
+
+
+def test_chain_does_not_repeat_the_primary(monkeypatch):
+    """Overriding LLM_MODEL to a model that is also a fallback must not make
+    the app try it twice before moving on."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("LLM_MODEL", llm.DEFAULT_GEMINI_FALLBACKS[0])
+    chain = llm.model_chain()
+    assert chain.count(llm.DEFAULT_GEMINI_FALLBACKS[0]) == 1
+    assert chain[0] == llm.DEFAULT_GEMINI_FALLBACKS[0]
+
+
+def test_fallbacks_are_overridable(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("LLM_MODEL", "primary")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "second, third ,")
+    assert llm.model_chain() == ["primary", "second", "third"]
+
+
+def test_stub_has_no_chain(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert llm.model_chain() == ["stub"]
+
+
+class _FlakyInteractions:
+    """Fails with the given exceptions, one per call, then succeeds."""
+
+    def __init__(self, failures):
+        self._failures = list(failures)
+        self.models_tried = []
+
+    def create(self, **body):
+        self.models_tried.append(body["model"])
+        if self._failures:
+            raise self._failures.pop(0)
+        return types.SimpleNamespace(output_text=(
+            '{"category": "ROUTINE", "confidence": 0.5, "draft": "ok",'
+            ' "reasoning": "fine"}'
+        ))
+
+
+def _install_flaky_genai(monkeypatch, failures):
+    flaky = _FlakyInteractions(failures)
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.interactions = flaky
+
+    genai_module = types.ModuleType("google.genai")
+    genai_module.Client = FakeClient
+    google_pkg = types.ModuleType("google")
+    google_pkg.genai = genai_module
+    monkeypatch.setitem(sys.modules, "google", google_pkg)
+    monkeypatch.setitem(sys.modules, "google.genai", genai_module)
+    return flaky
+
+
+def test_an_overloaded_primary_falls_back(monkeypatch):
+    """The real 503 seen on the first live call:
+    'gemini-4-hydrogen is currently experiencing high demand'."""
+    flaky = _install_flaky_genai(monkeypatch, [
+        RuntimeError("503 - gemini-4-hydrogen is currently experiencing high demand"),
+    ])
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
+
+    result = llm.classify_and_draft("anything")
+
+    assert result.category == "ROUTINE"
+    assert flaky.models_tried == [
+        llm.DEFAULT_GEMINI_MODEL, llm.DEFAULT_GEMINI_FALLBACKS[0]
+    ]
+    # The record names the model that actually answered, not the one asked for.
+    assert result.model == llm.DEFAULT_GEMINI_FALLBACKS[0]
+
+
+def test_a_bad_model_name_does_not_fall_back(monkeypatch):
+    """The important half. Falling back on a 404 would mean a typo in
+    LLM_MODEL silently runs on a model nobody chose."""
+    flaky = _install_flaky_genai(monkeypatch, [
+        RuntimeError("404 - models/gemini-4-hydrgoen is not found"),
+    ])
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("LLM_MODEL", "gemini-4-hydrgoen")
+
+    with pytest.raises(RuntimeError, match="not found"):
+        llm.classify_and_draft("anything")
+
+    assert flaky.models_tried == ["gemini-4-hydrgoen"]
+
+
+def test_every_model_overloaded_raises_rather_than_stubbing(monkeypatch):
+    """A silent stub mid-demo would present fake output as real."""
+    _install_flaky_genai(monkeypatch, [
+        RuntimeError("503 service_unavailable"),
+        RuntimeError("503 service_unavailable"),
+        RuntimeError("429 rate limit exceeded"),
+    ])
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
+
+    with pytest.raises(RuntimeError, match="rate limit"):
+        llm.classify_and_draft("anything")
+
+
+def test_transient_classifier():
+    assert llm._is_transient(RuntimeError("503 service unavailable"))
+    assert llm._is_transient(RuntimeError("429 Too Many Requests"))
+    assert llm._is_transient(RuntimeError("RESOURCE_EXHAUSTED"))
+    assert not llm._is_transient(RuntimeError("401 invalid api key"))
+    assert not llm._is_transient(RuntimeError("404 model not found"))
+    assert not llm._is_transient(ValueError("bad schema"))

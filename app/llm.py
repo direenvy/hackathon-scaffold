@@ -44,6 +44,18 @@ from dataclasses import dataclass
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 
+# Tried in order when the primary model is overloaded. This is not
+# speculative: the first live call against gemini-4-hydrogen came back
+#
+#   503 - gemini-4-hydrogen is currently experiencing high demand
+#
+# and it worked on a retry. A newest-and-shiniest model is exactly the one
+# under load, and a dead demo at 2pm is not worth the extra half-second of
+# capability. Both fallbacks were checked against a real key and return the
+# same JSON shape.
+DEFAULT_GEMINI_FALLBACKS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+DEFAULT_CLAUDE_FALLBACKS: list[str] = []
+
 # Rename these on the day. They are placeholders that happen to work for most
 # inbound-work problems; the point is that the list lives in one place.
 CATEGORIES = ["URGENT", "ROUTINE", "NEEDS_INFO", "OUT_OF_SCOPE"]
@@ -110,6 +122,43 @@ def active_model() -> str:
     if provider == "claude":
         return DEFAULT_CLAUDE_MODEL
     return "stub"
+
+
+def model_chain() -> list[str]:
+    """The primary model, then the fallbacks, de-duplicated and in order."""
+    chain = [active_model()]
+
+    override = os.environ.get("LLM_FALLBACK_MODELS", "").strip()
+    if override:
+        fallbacks = [m.strip() for m in override.split(",") if m.strip()]
+    elif active_provider() == "gemini":
+        fallbacks = DEFAULT_GEMINI_FALLBACKS
+    elif active_provider() == "claude":
+        fallbacks = DEFAULT_CLAUDE_FALLBACKS
+    else:
+        fallbacks = []
+
+    for m in fallbacks:
+        if m not in chain:
+            chain.append(m)
+    return chain
+
+
+# Substrings that mean "the model is busy, try another one" rather than "you
+# asked for something impossible". Matched against the exception text because
+# the two SDKs raise different types and we only need the distinction, not the
+# detail: a 400 for a bad model name must NOT trigger a fallback, or a typo
+# would silently run on a model you did not choose.
+_TRANSIENT = (
+    "503", "service_unavailable", "unavailable", "high demand",
+    "overloaded", "429", "rate limit", "resource_exhausted", "quota",
+    "500", "internal", "502", "504", "timeout", "deadline",
+)
+
+
+def _is_transient(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(needle in text for needle in _TRANSIENT)
 
 
 # --- parsing, shared by every backend --------------------------------------
@@ -218,14 +267,33 @@ def _gemini(body: str, model: str) -> Triage:
 
 
 def classify_and_draft(body: str) -> Triage:
-    """The only function the rest of the app calls."""
+    """The only function the rest of the app calls.
+
+    Walks the model chain, moving on only when the failure is transient. A bad
+    model name or a bad key raises immediately - falling back on those would
+    hide the mistake and run on a model nobody chose.
+
+    If every model in the chain is overloaded this raises the last error rather
+    than quietly returning a stub. During a live demo, fake output presented as
+    real is worse than a visible error.
+    """
     provider = active_provider()
-    model = active_model()
 
     if provider == "stub":
         return _stub(body)
-    if provider == "claude":
-        return _claude(body, model)
-    if provider == "gemini":
-        return _gemini(body, model)
-    raise AssertionError(f"unreachable provider {provider!r}")
+
+    backend = {"claude": _claude, "gemini": _gemini}[provider]
+
+    chain = model_chain()
+    last: BaseException | None = None
+
+    for model in chain:
+        try:
+            return backend(body, model)
+        except BaseException as exc:  # noqa: BLE001
+            if not _is_transient(exc):
+                raise
+            last = exc
+
+    assert last is not None
+    raise last

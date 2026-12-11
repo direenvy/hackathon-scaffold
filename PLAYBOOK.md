@@ -8,7 +8,7 @@ Teams are formed on the day, so nothing below assumes you know who you're with.
 
 ## Before you sleep
 
-- [ ] `.\run.ps1` works, `.\run.ps1 -Test` shows 36 passed
+- [ ] `.\run.ps1` works, `.\run.ps1 -Test` shows 44 passed
 - [ ] **Asked the organisers whether they supply API keys.** If yes, nothing
       below matters. If no, pick one:
   - [ ] Gemini — free tier, `GEMINI_API_KEY`. Note Google uses free-tier
