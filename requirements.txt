@@ -1,5 +1,9 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
-anthropic==0.42.0
 pytest==8.3.4
 httpx==0.28.1
+
+# Both providers. The app imports whichever one it needs at call time, so you
+# can delete the line you are not using and nothing breaks.
+anthropic==0.42.0
+google-genai==3.9.0

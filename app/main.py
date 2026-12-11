@@ -195,12 +195,14 @@ def get_item(item_id: int) -> dict:
 
 @app.get("/api/health")
 def health() -> dict:
-    import os
+    """What the header in the interface reads. Worth having: "which model am I
+    actually talking to" is the first question when a demo misbehaves."""
+    provider = llm.active_provider()
     return {
         "ok": True,
-        "llm": "live" if os.environ.get("ANTHROPIC_API_KEY", "").strip()
-               else "stub",
-        "model": llm.DEFAULT_MODEL,
+        "llm": "stub" if provider == "stub" else "live",
+        "provider": provider,
+        "model": llm.active_model(),
     }
 
 

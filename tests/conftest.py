@@ -13,7 +13,12 @@ import pytest
 
 _TMP = Path(tempfile.mkdtemp(prefix="triage-tests-"))
 os.environ["DB_PATH"] = str(_TMP / "test.db")
-os.environ.pop("ANTHROPIC_API_KEY", None)
+
+# No test may reach a real provider. Clearing every key means the suite runs
+# the stub, costs nothing, needs no network, and gives the same result on a
+# machine that happens to have a key exported.
+for _var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "LLM_PROVIDER", "LLM_MODEL"):
+    os.environ.pop(_var, None)
 
 
 @pytest.fixture(autouse=True)

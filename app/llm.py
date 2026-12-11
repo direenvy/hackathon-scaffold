@@ -1,16 +1,36 @@
 """The one AI step: read a piece of inbound text, classify it, draft a reply.
 
-Two things here matter more than the prompt.
+Three backends behind one function, chosen by environment variable:
 
-First, **it runs without an API key.** With no key set, `classify_and_draft`
-returns a clearly-labelled stub instead of raising. That means the app starts,
-the interface works, the tests pass, and you can demo the whole flow on a
-flaky conference wifi. Switching to the real model is one environment variable.
+    stub    - no network, no key, deterministic. The default.
+    claude  - Anthropic API            (ANTHROPIC_API_KEY)
+    gemini  - Google Gemini API        (GEMINI_API_KEY)
 
-Second, **the model's output is parsed, not trusted.** `parse_response` is a
-separate pure function with its own tests, because "the model returned prose
-instead of JSON" is the failure you will actually hit, and it should degrade to
-a usable record rather than a 500.
+`auto` (the default for LLM_PROVIDER) picks Gemini if its key is present, then
+Claude, then falls back to the stub. So whichever key you end up with on the
+day, nothing in the code changes.
+
+Three things here matter more than the prompt.
+
+**It runs without any key at all.** The stub keeps the app, the interface and
+the tests working, so a demo survives dead wifi and a key that arrives late.
+
+**The model's output is parsed, not trusted.** `parse_response` is a separate
+pure function with its own tests, because "the model returned prose instead of
+JSON" is the failure you will actually hit, and it should degrade to a usable
+record rather than a 500. It is shared by both providers - one parser, one set
+of tests, no second code path to get wrong.
+
+**Neither provider uses structured-output mode.** Both offer one. Both would
+mean a provider-specific schema, a second failure mode, and a code path the
+parser's tests do not cover. Asking for JSON in the prompt and parsing it
+defensively is less code and is already tested against seven ways a model can
+misbehave. If you have spare time on the day, this is a reasonable thing to
+revisit - not before.
+
+A caution on Gemini's free tier: Google's docs say free-tier content is used
+to improve their products, and that only the paid tier is excluded. Fine for
+synthetic hackathon data. Do not put anything real or personal through it.
 """
 
 from __future__ import annotations
@@ -20,7 +40,9 @@ import os
 import re
 from dataclasses import dataclass
 
-DEFAULT_MODEL = os.environ.get("LLM_MODEL", "claude-sonnet-5-5")
+# Defaults per provider, both overridable with LLM_MODEL.
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 
 # Rename these on the day. They are placeholders that happen to work for most
 # inbound-work problems; the point is that the list lives in one place.
@@ -52,21 +74,45 @@ class Triage:
     model: str
 
 
-def _stub(body: str) -> Triage:
-    """What you get with no API key. Deterministic, obviously fake, still
-    exercises every downstream code path."""
-    looks_urgent = bool(re.search(r"\b(urgent|asap|immediately|emergency)\b",
-                                  body, re.IGNORECASE))
-    return Triage(
-        category="URGENT" if looks_urgent else "ROUTINE",
-        confidence=0.5,
-        draft=("[STUB - no ANTHROPIC_API_KEY set] Thank you for getting in "
-               "touch. We have received your message and someone will respond "
-               "shortly."),
-        reasoning="Stub response: keyword match only, no model was called.",
-        model="stub",
-    )
+# --- which backend ---------------------------------------------------------
 
+def _key(name: str) -> str:
+    """Treat whitespace as absent. An empty value in .env is the commonest way
+    to think you have a key when you do not."""
+    return os.environ.get(name, "").strip()
+
+
+def active_provider() -> str:
+    """Resolved at call time, not import time, so the tests can change the
+    environment and so `.env` loading order never matters."""
+    choice = os.environ.get("LLM_PROVIDER", "auto").strip().lower()
+    if choice in ("stub", "claude", "gemini"):
+        return choice
+    if choice not in ("", "auto"):
+        # A typo should be loud, not silently downgraded to the stub.
+        raise ValueError(
+            f"LLM_PROVIDER={choice!r} is not one of: auto, stub, claude, gemini"
+        )
+    if _key("GEMINI_API_KEY"):
+        return "gemini"
+    if _key("ANTHROPIC_API_KEY"):
+        return "claude"
+    return "stub"
+
+
+def active_model() -> str:
+    override = os.environ.get("LLM_MODEL", "").strip()
+    if override:
+        return override
+    provider = active_provider()
+    if provider == "gemini":
+        return DEFAULT_GEMINI_MODEL
+    if provider == "claude":
+        return DEFAULT_CLAUDE_MODEL
+    return "stub"
+
+
+# --- parsing, shared by every backend --------------------------------------
 
 def parse_response(text: str, model: str) -> Triage:
     """Pull a Triage out of whatever the model said.
@@ -76,7 +122,7 @@ def parse_response(text: str, model: str) -> Triage:
     category becomes NEEDS_INFO - a human is reviewing this anyway, so showing
     them something imperfect beats showing them an error page.
     """
-    candidate = text.strip()
+    candidate = (text or "").strip()
 
     fenced = re.search(r"```(?:json)?\s*(.*?)```", candidate, re.DOTALL)
     if fenced:
@@ -94,7 +140,7 @@ def parse_response(text: str, model: str) -> Triage:
         return Triage(
             category="NEEDS_INFO",
             confidence=0.0,
-            draft=text.strip(),
+            draft=(text or "").strip(),
             reasoning="Model did not return parseable JSON; passing its raw "
                       "output through for a human to read.",
             model=model,
@@ -119,28 +165,67 @@ def parse_response(text: str, model: str) -> Triage:
     )
 
 
-def classify_and_draft(body: str) -> Triage:
-    """The only function the rest of the app calls."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        return _stub(body)
+# --- the backends ----------------------------------------------------------
 
-    # Imported here, not at module scope, so the app still starts if the
-    # package is missing.
+def _stub(body: str) -> Triage:
+    """What you get with no key. Deterministic, obviously fake, still
+    exercises every downstream code path."""
+    looks_urgent = bool(re.search(r"\b(urgent|asap|immediately|emergency)\b",
+                                  body, re.IGNORECASE))
+    return Triage(
+        category="URGENT" if looks_urgent else "ROUTINE",
+        confidence=0.5,
+        draft=("[STUB - no API key set] Thank you for getting in touch. We "
+               "have received your message and someone will respond shortly."),
+        reasoning="Stub response: keyword match only, no model was called.",
+        model="stub",
+    )
+
+
+def _claude(body: str, model: str) -> Triage:
+    # Imported here, not at module scope, so the app still starts when only
+    # the other provider's package is installed.
     from anthropic import Anthropic
 
-    client = Anthropic(api_key=api_key)
-    model = DEFAULT_MODEL
-
+    client = Anthropic(api_key=_key("ANTHROPIC_API_KEY"))
     message = client.messages.create(
         model=model,
         max_tokens=1024,
         system=SYSTEM_PROMPT.format(categories=", ".join(CATEGORIES)),
         messages=[{"role": "user", "content": body}],
     )
-
     text = "".join(
         block.text for block in message.content
         if getattr(block, "type", None) == "text"
     )
     return parse_response(text, model)
+
+
+def _gemini(body: str, model: str) -> Triage:
+    """Gemini has no separate system-prompt field on this call, so the
+    instructions are prepended to the input."""
+    from google import genai
+
+    client = genai.Client(api_key=_key("GEMINI_API_KEY"))
+    interaction = client.interactions.create(
+        model=model,
+        input=(SYSTEM_PROMPT.format(categories=", ".join(CATEGORIES))
+               + "\n\nThe item:\n" + body),
+    )
+    # output_text is Optional[str] in the SDK - parse_response handles None,
+    # which beats an AttributeError in front of a judge.
+    return parse_response(interaction.output_text, model)
+
+
+def classify_and_draft(body: str) -> Triage:
+    """The only function the rest of the app calls."""
+    provider = active_provider()
+    model = active_model()
+
+    if provider == "stub":
+        return _stub(body)
+    if provider == "claude":
+        return _claude(body, model)
+    if provider == "gemini":
+        return _gemini(body, model)
+    raise AssertionError(f"unreachable provider {provider!r}")

@@ -33,25 +33,48 @@ Tests:
 .\run.ps1 -Test
 ```
 
-Expect `24 passed`. **The tests need no API key and no network.**
+Expect `36 passed`. **The tests need no API key and no network.**
 
 ---
 
-## It works without an API key
+## Three backends, one function
 
-With `ANTHROPIC_API_KEY` unset the app runs in **stub mode**: a deterministic
-fake triage instead of a model call. Every screen, endpoint and test still
-works. The header shows which mode you are in.
+`classify_and_draft` is the only LLM entry point. Which backend it uses is an
+environment variable, so whichever key you end up with on the day costs you no
+code changes:
+
+| `LLM_PROVIDER` | Needs | Default model |
+|---|---|---|
+| `stub` | nothing | — |
+| `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` |
+| `claude` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+
+`auto` is the default: Gemini if its key is present, then Claude, then the
+stub. Set `LLM_PROVIDER` explicitly to force one, and `LLM_MODEL` to override
+the model. A typo in `LLM_PROVIDER` raises rather than silently falling back —
+demoing the stub while believing you are live is the failure worth preventing.
+
+### It works with no key at all
+
+**Stub mode** is the default: a deterministic fake triage instead of a model
+call. Every screen, endpoint and test still works, with no network. The header
+shows which mode and model you are on.
 
 This is deliberate. On the day you may not have a key for the first hour, and
 conference wifi fails. A demo that cannot run without the network is not a
 demo.
 
-To go live, copy `.env.example` to `.env` and fill in the key:
+### Which key to get
 
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
+- **Gemini has a free tier**; Anthropic does not (no free credits, $5 minimum
+  purchase). So Gemini is the zero-cost option.
+- **But Google's docs say free-tier content is used to improve their
+  products** — only the paid tier is excluded. Fine for synthetic hackathon
+  data. Do not put anything real or personal through it.
+- Ask the organisers first. An event built around AI coding tools usually
+  supplies keys, and then this question answers itself.
+
+Copy `.env.example` to `.env` and fill in whichever you have.
 
 ---
 
@@ -60,12 +83,13 @@ ANTHROPIC_API_KEY=sk-ant-...
 | Path | What it is |
 |---|---|
 | `app/main.py` | The five endpoints. Start here. |
-| `app/llm.py` | The one AI step, plus the parsing of what it returns |
+| `app/llm.py` | The one AI step: provider selection, both backends, and the parsing of what they return |
 | `app/db.py` | SQLite connection handling |
 | `app/schema.sql` | Two tables: `item` and `item_event` |
 | `static/index.html` | The whole interface — one file, no build step |
 | `tests/test_api.py` | The lifecycle, through HTTP |
 | `tests/test_llm.py` | What happens when the model misbehaves |
+| `tests/test_provider.py` | Which backend gets picked, and the Gemini call shape |
 | `PLAYBOOK.md` | **The build-day plan. Read this on the morning.** |
 
 ## The API
@@ -95,10 +119,16 @@ original, which is what makes the pilot measurable: compare the two and you
 know how often the model was right.
 
 **The model's output is parsed, never trusted.** `parse_response` handles code
-fences, surrounding prose, missing keys, out-of-range numbers and a category
-the model invented. If it cannot parse at all, the raw text becomes the draft
-for a human to read — degrade, don't crash. There are eleven tests for this,
-because it is where the real bugs are.
+fences, surrounding prose, missing keys, out-of-range numbers, a `None`, and a
+category the model invented. If it cannot parse at all, the raw text becomes
+the draft for a human to read — degrade, don't crash. One parser serves both
+providers, so there is no second code path to get wrong, and it carries the
+heaviest test coverage in the repo because it is where the real bugs are.
+
+Neither provider uses its structured-output mode. Both offer one; both would
+mean a provider-specific schema and a code path the parser's tests don't
+cover. Asking for JSON in the prompt and parsing defensively is less code and
+better tested. Worth revisiting with spare time on the day, not before.
 
 ---
 

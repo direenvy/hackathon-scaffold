@@ -8,8 +8,14 @@ Teams are formed on the day, so nothing below assumes you know who you're with.
 
 ## Before you sleep
 
-- [ ] `.\run.ps1` works, `.\run.ps1 -Test` shows 24 passed
-- [ ] `.env` has a real key, and the header says **live** not stub
+- [ ] `.\run.ps1` works, `.\run.ps1 -Test` shows 36 passed
+- [ ] **Asked the organisers whether they supply API keys.** If yes, nothing
+      below matters. If no, pick one:
+  - [ ] Gemini — free tier, `GEMINI_API_KEY`. Note Google uses free-tier
+        content to improve their products, so synthetic data only.
+  - [ ] Anthropic — no free tier, $5 minimum, `ANTHROPIC_API_KEY`.
+- [ ] `.env` has that key, and the header says the provider and model, not
+      **stub** — the one thing the tests cannot prove for you
 - [ ] Laptop charged, charger packed
 - [ ] GitHub credentials cached — `git push` to a scratch repo without being asked for a password
 - [ ] This repo pushed somewhere you can `git clone` in two minutes

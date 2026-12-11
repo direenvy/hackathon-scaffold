@@ -35,10 +35,12 @@ if ($Test) {
     exit $LASTEXITCODE
 }
 
-if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY)) {
-    Write-Host "No ANTHROPIC_API_KEY - running in STUB mode (the app still works)." -ForegroundColor Yellow
+if ([string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY) -and [string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY)) {
+    Write-Host "No API key - running in STUB mode (the app still works)." -ForegroundColor Yellow
+} elseif (-not [string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) {
+    Write-Host "Live mode: Gemini." -ForegroundColor Green
 } else {
-    Write-Host "Live mode." -ForegroundColor Green
+    Write-Host "Live mode: Claude." -ForegroundColor Green
 }
 
 Write-Host "Open http://localhost:8000" -ForegroundColor Cyan

@@ -24,8 +24,8 @@ if [ "${1:-}" = "--test" ]; then
     exec "$PY" -m pytest -q
 fi
 
-if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-    echo "No ANTHROPIC_API_KEY - running in STUB mode (the app still works)."
+if [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+    echo "No API key - running in STUB mode (the app still works)."
 fi
 echo "Open http://localhost:8000"
 exec "$PY" -m uvicorn app.main:app --reload --port 8000

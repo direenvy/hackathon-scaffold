@@ -234,7 +234,9 @@ document.getElementById("sample").onclick = () => {
 (async () => {
   const h = await api("/api/health");
   const m = document.getElementById("mode");
-  m.textContent = h.llm === "live" ? `live · ${h.model}` : "stub · no API key";
+  m.textContent = h.llm === "live"
+    ? `${h.provider} · ${h.model}`
+    : "stub · no API key";
   m.className = "mode " + h.llm;
   await refresh();
 })();
