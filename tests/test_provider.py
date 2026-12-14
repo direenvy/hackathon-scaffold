@@ -301,3 +301,128 @@ def test_transient_classifier():
     assert not llm._is_transient(RuntimeError("401 invalid api key"))
     assert not llm._is_transient(RuntimeError("404 model not found"))
     assert not llm._is_transient(ValueError("bad schema"))
+
+
+# --- timeouts -------------------------------------------------------------
+# These exist because of a real hang: a triage click sat on "Thinking..." for
+# half an hour. The server was healthy and the item was still NEW - the call
+# had simply never come back. Nothing in the stack capped it, and the fallback
+# chain never fired, because a hang is not an error.
+
+
+class _TimingOutInteractions:
+    """Raises something that looks like an httpx read timeout, once."""
+
+    class ReadTimeout(Exception):
+        pass
+
+    def __init__(self):
+        self.models_tried = []
+
+    def create(self, **body):
+        self.models_tried.append(body["model"])
+        if len(self.models_tried) == 1:
+            raise self.ReadTimeout("timed out waiting for the model")
+        return types.SimpleNamespace(output_text=(
+            '{"category": "ROUTINE", "confidence": 0.4, "draft": "ok",'
+            ' "reasoning": "fine"}'
+        ))
+
+
+def _install_interactions(monkeypatch, interactions):
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.interactions = interactions
+
+    genai_module = types.ModuleType("google.genai")
+    genai_module.Client = FakeClient
+    google_pkg = types.ModuleType("google")
+    google_pkg.genai = genai_module
+    monkeypatch.setitem(sys.modules, "google", google_pkg)
+    monkeypatch.setitem(sys.modules, "google.genai", genai_module)
+    return interactions
+
+
+def test_timeout_defaults_when_unset(monkeypatch):
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
+    assert llm.timeout_seconds() == llm.DEFAULT_TIMEOUT_SECONDS
+
+
+def test_timeout_is_overridable(monkeypatch):
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "3.5")
+    assert llm.timeout_seconds() == 3.5
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "-5", " "])
+def test_a_bad_timeout_is_loud(monkeypatch, bad):
+    """A typo must not silently become 'no timeout at all', which is the thing
+    this whole section exists to prevent."""
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", bad)
+    if bad.strip() == "":
+        # Whitespace is treated as unset, same as everywhere else here.
+        assert llm.timeout_seconds() == llm.DEFAULT_TIMEOUT_SECONDS
+    else:
+        with pytest.raises(ValueError):
+            llm.timeout_seconds()
+
+
+def test_gemini_call_carries_a_timeout(monkeypatch):
+    fake = _install_fake_genai(monkeypatch, '{"category": "ROUTINE"}')
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "7")
+
+    llm.classify_and_draft("anything")
+
+    assert fake.seen["timeout"] == 7.0
+
+
+def test_claude_call_carries_a_timeout(monkeypatch):
+    seen = {}
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            seen.update(kwargs)
+            return types.SimpleNamespace(content=[
+                types.SimpleNamespace(type="text", text='{"category": "ROUTINE"}')
+            ])
+
+    class FakeAnthropic:
+        def __init__(self, api_key=None):
+            self.messages = FakeMessages()
+
+    anthropic_module = types.ModuleType("anthropic")
+    anthropic_module.Anthropic = FakeAnthropic
+    monkeypatch.setitem(sys.modules, "anthropic", anthropic_module)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "9")
+
+    llm.classify_and_draft("anything")
+
+    assert seen["timeout"] == 9.0
+    assert seen["model"] == llm.DEFAULT_CLAUDE_MODEL
+
+
+def test_a_timeout_falls_back_to_the_next_model(monkeypatch):
+    """The point of capping the call: a hang becomes an ordinary transient
+    failure, which the chain already knows how to handle."""
+    timing_out = _install_interactions(monkeypatch, _TimingOutInteractions())
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+
+    result = llm.classify_and_draft("anything")
+
+    assert timing_out.models_tried == [
+        llm.DEFAULT_GEMINI_MODEL, llm.DEFAULT_GEMINI_FALLBACKS[0],
+    ]
+    assert result.model == llm.DEFAULT_GEMINI_FALLBACKS[0]
+    assert result.category == "ROUTINE"
+
+
+def test_fallbacks_are_ordered_fastest_first(monkeypatch):
+    """Falling back must make the demo quicker, not slower. Measured against a
+    real key: flash-lite ~4s, flash ~48s."""
+    assert llm.DEFAULT_GEMINI_FALLBACKS == [
+        "gemini-3.5-flash-lite", "gemini-3.8-flash",
+    ]

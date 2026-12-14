@@ -109,11 +109,28 @@ const SAMPLES = [
 
 let selected = null;
 
+// Longer than the server's own worst case (LLM_TIMEOUT_SECONDS x the length
+// of the model chain, 45s by default), so the server's error - which names the
+// model that failed - normally wins. This is the backstop for the case where
+// the server itself never answers.
+const CLIENT_TIMEOUT_MS = 60000;
+
 async function api(path, opts) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
+      ...opts,
+    });
+  } catch (err) {
+    // Without this the page sits on "Thinking..." forever when a request
+    // never comes back, which is the worst thing that can happen in a demo.
+    if (err.name === "TimeoutError") {
+      throw new Error(`No answer after ${CLIENT_TIMEOUT_MS / 1000}s. The model may be overloaded - try again.`);
+    }
+    throw new Error("Could not reach the server. Is it still running?");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail?.message || data.detail || res.statusText);
   return data;
@@ -181,6 +198,7 @@ async function show(id) {
         ${!can.length ? `<span class="meta">Closed ${esc(it.status)} by ${esc(it.decided_by)} at ${esc(it.decided_at)}</span>` : ""}
       </div>
 
+      <label>Audit trail — every step, appended, never edited</label>
       <div class="events">
         ${it.events.map(e => `<div>${esc(e.at)} — <strong>${esc(e.kind)}</strong> — ${esc(e.actor)}${e.detail ? " — " + esc(e.detail) : ""}</div>`).join("")}
       </div>

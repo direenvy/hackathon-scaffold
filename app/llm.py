@@ -44,7 +44,9 @@ from dataclasses import dataclass
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 
-# Tried in order when the primary model is overloaded. This is not
+# Tried in order when the primary model is overloaded or too slow,
+# FASTEST FIRST: falling back should make a demo quicker, never slower.
+# This is not
 # speculative: the first live call against gemini-4-hydrogen came back
 #
 #   503 - gemini-4-hydrogen is currently experiencing high demand
@@ -52,9 +54,21 @@ DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 # and it worked on a retry. A newest-and-shiniest model is exactly the one
 # under load, and a dead demo at 2pm is not worth the extra half-second of
 # capability. Both fallbacks were checked against a real key and return the
-# same JSON shape.
-DEFAULT_GEMINI_FALLBACKS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+# same JSON shape, and on a real inbound item all three agreed exactly
+# (URGENT, 0.95) - so the slow one was buying nothing.
+DEFAULT_GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 DEFAULT_CLAUDE_FALLBACKS: list[str] = []
+
+# Every model call is capped. Without this a slow model is indistinguishable
+# from a dead one: the page sits on "Thinking..." forever, and the fallback
+# chain never fires because a hang is not an error. Measured on a real key:
+# flash-lite 4s, hydrogen 8-13s, flash 48s. 15s is comfortably past the two
+# fast models and cuts off the pathological case.
+#
+# Worst case is this timeout times the length of the chain. With the default
+# three-model chain that is 45 seconds, which is the number the page's own
+# timeout is set against.
+DEFAULT_TIMEOUT_SECONDS = 15.0
 
 # Rename these on the day. They are placeholders that happen to work for most
 # inbound-work problems; the point is that the list lives in one place.
@@ -122,6 +136,23 @@ def active_model() -> str:
     if provider == "claude":
         return DEFAULT_CLAUDE_MODEL
     return "stub"
+
+
+def timeout_seconds() -> float:
+    """Seconds any single model call may take. Overridable so a slow network
+    on the day does not mean editing code."""
+    raw = os.environ.get("LLM_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(
+            f"LLM_TIMEOUT_SECONDS={raw!r} is not a number"
+        ) from None
+    if value <= 0:
+        raise ValueError("LLM_TIMEOUT_SECONDS must be greater than zero")
+    return value
 
 
 def model_chain() -> list[str]:
@@ -240,6 +271,7 @@ def _claude(body: str, model: str) -> Triage:
     message = client.messages.create(
         model=model,
         max_tokens=1024,
+        timeout=timeout_seconds(),
         system=SYSTEM_PROMPT.format(categories=", ".join(CATEGORIES)),
         messages=[{"role": "user", "content": body}],
     )
@@ -260,6 +292,7 @@ def _gemini(body: str, model: str) -> Triage:
         model=model,
         input=(SYSTEM_PROMPT.format(categories=", ".join(CATEGORIES))
                + "\n\nThe item:\n" + body),
+        timeout=timeout_seconds(),
     )
     # output_text is Optional[str] in the SDK - parse_response handles None,
     # which beats an AttributeError in front of a judge.

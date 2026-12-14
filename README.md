@@ -60,16 +60,32 @@ The newest model is the one under load. The very first live call against
 `gemini-4-hydrogen` came back `503 — currently experiencing high demand`, and
 worked on a retry. So the Gemini path tries, in order:
 
-    gemini-4-hydrogen → gemini-3.8-flash → gemini-3.5-flash-lite
+    gemini-4-hydrogen → gemini-3.5-flash-lite → gemini-3.8-flash
 
-all three verified against a real key, all three returning the same JSON
-shape. Override the list with `LLM_FALLBACK_MODELS` (comma-separated).
+Fastest first, because falling back should make a demo quicker, never slower.
+Timed against a real key on the same item: flash-lite 4s, hydrogen 8–13s,
+flash 48s — and all three returned `URGENT` at 0.95, so the slow one was
+buying nothing. Override the list with `LLM_FALLBACK_MODELS` (comma-separated).
 
 It falls back **only** on transient failures — 503, 429, timeouts. A bad model
 name or a bad key raises immediately, because falling back there would hide a
 typo and run on a model you did not choose. And if every model is overloaded
 it raises rather than returning a stub: mid-demo, fake output presented as real
 is worse than a visible error.
+
+### Timeouts
+
+Every model call is capped at `LLM_TIMEOUT_SECONDS` (default 15). This is not
+theoretical: a triage click once sat on *Thinking…* for half an hour. The
+server was healthy and the item was still `NEW` — the call had simply never
+come back. Nothing capped it, and the fallback chain never fired, because a
+hang is not an error.
+
+With the cap, a hang becomes an ordinary transient failure and the chain
+handles it. Worst case is the timeout times the length of the chain, 45s by
+default. The page sets its own `fetch` timeout at 60s as a backstop, so it can
+never sit on *Thinking…* indefinitely — whatever happens, you get an error you
+can talk through rather than silence.
 
 ### It works with no key at all
 

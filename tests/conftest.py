@@ -17,7 +17,8 @@ os.environ["DB_PATH"] = str(_TMP / "test.db")
 # No test may reach a real provider. Clearing every key means the suite runs
 # the stub, costs nothing, needs no network, and gives the same result on a
 # machine that happens to have a key exported.
-for _var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "LLM_PROVIDER", "LLM_MODEL"):
+for _var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "LLM_PROVIDER", "LLM_MODEL",
+             "LLM_FALLBACK_MODELS", "LLM_TIMEOUT_SECONDS"):
     os.environ.pop(_var, None)
 
 
